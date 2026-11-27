@@ -20,6 +20,13 @@ class LLVMM::ObjectFile
   # Wraps the given raw reference, taking ownership of it.
   def initialize(@unwrap : LibLLVMM::BinaryRef)
     @finalized = false
+    view = LibLLVMM.binary_copy_memory_buffer(@unwrap)
+    begin
+      header = Slice.new(LibLLVMM.get_buffer_start(view).as(UInt8*), Math.min(LibLLVMM.get_buffer_size(view), 64))
+      @relocation_names = RelocationNames.for(header)
+    ensure
+      LibLLVMM.dispose_memory_buffer(view)
+    end
   end
 
   # Yields every section of the object file.
@@ -27,7 +34,7 @@ class LLVMM::ObjectFile
     iter = LibLLVMM.object_file_copy_section_iterator(self)
     begin
       until LibLLVMM.object_file_is_section_iterator_at_end(self, iter) != 0
-        yield Section.new(iter)
+        yield Section.new(iter, @relocation_names)
         LibLLVMM.move_to_next_section(iter)
       end
     ensure
@@ -79,7 +86,7 @@ class LLVMM::ObjectFile
     getter contents : Bytes
 
     # :nodoc:
-    def initialize(iter : LibLLVMM::SectionIteratorRef)
+    def initialize(iter : LibLLVMM::SectionIteratorRef, @relocation_names : Hash(UInt64, String)? = nil)
       @iter = iter
       name_ptr = LibLLVMM.get_section_name(iter)
       @name = name_ptr ? String.new(name_ptr) : ""
@@ -96,10 +103,11 @@ class LLVMM::ObjectFile
           symbol_iter = LibLLVMM.get_relocation_symbol(iter)
           symbol_name = String.new(LibLLVMM.get_symbol_name(symbol_iter))
           LibLLVMM.dispose_symbol_iterator(symbol_iter)
+          type = LibLLVMM.get_relocation_type(iter)
           yield Relocation.new(
             offset: LibLLVMM.get_relocation_offset(iter),
-            type: LibLLVMM.get_relocation_type(iter),
-            type_name: LLVMM.string_and_dispose(LibLLVMM.get_relocation_type_name(iter)),
+            type: type,
+            type_name: @relocation_names.try(&.[type]?) || RelocationNames::UNKNOWN,
             value: LLVMM.string_and_dispose(LibLLVMM.get_relocation_value_string(iter)),
             symbol: symbol_name)
           LibLLVMM.move_to_next_relocation(iter)
@@ -116,5 +124,9 @@ class LLVMM::ObjectFile
   # A relocation entry of a `Section`: its byte *offset* in the section,
   # the numeric *type* with its textual *type_name*, a human-readable
   # *value* string, and the *symbol* it refers to.
+  #
+  # *type_name* matches LLVM's name for ELF x86-64, i386, AArch64, ARM and
+  # RISC-V, COFF x86-64 and ARM64, and Mach-O x86-64 and ARM64 objects. It is
+  # `"Unknown"` for other targets and for types the target does not define.
   record Relocation, offset : UInt64, type : UInt64, type_name : String, value : String, symbol : String
 end

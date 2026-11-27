@@ -13,13 +13,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - API documentation: doc comments across the public API, generated with
   `crystal docs` (`make docs`)
 - Regression specs for disposal and ownership-transfer behavior
+- `JIT#create_resource_tracker`, `JIT#remove`, and an optional tracker argument
+  to `JIT#module`, `JIT#add_module`, and `JIT#add_ir` for unloading code
+- `JIT#address` returns the address of a compiled symbol
+- `JIT#define(Hash)` defines several host symbols atomically
+- Indirect calls: `Builder#call` and `Builder#invoke` accept a `ptr` value
+- `CallConvention` members `GHC`, `HiPE`, `PreserveMost`, `PreserveAll`, `Swift`,
+  `CXX_FastTLS`, `Tail`, and `SwiftTail`
+- `Builder#gep` and `Builder#inbounds_gep` accept `Array(Value)` indices
+- `JIT#data_layout_string`; submitted modules inherit the JIT's target triple
+  and data layout when unset, and mismatching ones raise `ArgumentError`
+- `Module#target` returns the module's target triple
+- `Orc::ExecutionSession#lookup` with explicit search order and lookup flags
+- `Orc::MaterializationUnit` (`.absolute`, `.custom`, `.lazy_reexports`),
+  `Orc::MaterializationResponsibility`, `Orc::JITDylib#define`,
+  `Orc::IndirectStubsManager`, and `Orc::LazyCallThroughManager`
 
 ### Changed
 
 - Minimum supported LLVM version is now 19; LLVM 18 is no longer tested or discovered
+- `JIT` records signatures only for defined functions, not declarations
+- `JIT#new_module` and `JIT#add_ir` no longer set the host default triple
+  themselves; `JIT#add_module` fills it in from the JIT
+- `LLJIT`, `LLJITBuilder`, and `ThreadSafeModule` disposal is idempotent
 
 ### Fixed
 
+- ORC callbacks registered through temporary wrappers (`on_error`, transform
+  layers, process symbol filters) could be garbage collected while LLVM still
+  called them; they now live as long as the `LLJIT`
+- Exceptions raised in ORC callbacks no longer unwind through LLVM frames
+- The lazy-reexports spec disposed its call-through manager after the `LLJIT`,
+  corrupting the heap in about one run in a thousand
+- `ObjectFile::Relocation#type_name` read past the end of the string returned by
+  `LLVMGetRelocationTypeName`, which LLVM leaves without a terminating NUL; names
+  now come from built-in tables for common ELF, COFF and Mach-O targets, and other
+  targets report `"Unknown"`
+- `LibLLVMM::OrcCSymbolMapPair` lacked the symbol flags field, corrupting every
+  pair after the first passed to `orc_absolute_symbols`
 - Target initialization no longer references assembly parsers absent on ARC,
   DirectX, NVPTX, SPIRV, and XCore
 - Restored upstream LLVM names in Windows linking, version detection, discovery

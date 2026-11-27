@@ -235,6 +235,218 @@ describe LLVMM::JIT do
     end
   end
 
+  it "calls through function pointers and raw addresses" do
+    LLVMM::JIT.new do |jit|
+      ctx = jit.context
+      jit.module("callee") do |mod|
+        mod.function("triple", Int32, Int32) do |func, builder|
+          builder.ret(builder.mul(func.params[0], ctx.int32.const_int(3)))
+        end
+      end
+      jit.module("indirect") do |mod|
+        fn_ty = LLVMM::Type.function([ctx.int32], ctx.int32)
+        mod.function("apply", Pointer(Void), Int32, Int32) do |func, builder|
+          builder.ret(builder.call(fn_ty, func.params[0], [func.params[1]]))
+        end
+        mod.function("apply_slot", Pointer(Void), Int32, Int32) do |func, builder|
+          target = builder.load(ctx.void_pointer, func.params[0])
+          builder.ret(builder.call(fn_ty, target, [func.params[1]]))
+        end
+      end
+
+      triple = jit.address("triple")
+      jit.function("apply", Pointer(Void), Int32, Int32).call(triple, 14).should eq(42)
+      slot = Pointer(Void*).malloc(1, triple)
+      jit.function("apply_slot", Pointer(Void), Int32, Int32).call(slot.as(Void*), 7).should eq(21)
+      expect_raises(Exception) { jit.address("missing") }
+    end
+  end
+
+  it "builds getelementptr with an Array(Value) of indices" do
+    LLVMM::JIT.new do |jit|
+      ctx = jit.context
+      pair = ctx.struct([ctx.int32, ctx.int32])
+      jit.module("gep") do |mod|
+        mod.function("second", Pointer(Void), Int32) do |func, builder|
+          field = builder.inbounds_gep(pair, func.params[0], [ctx.int32.const_int(0), ctx.int32.const_int(1)])
+          builder.ret(builder.load(ctx.int32, field))
+        end
+      end
+
+      cells = StaticArray[19, 42]
+      jit.function("second", Pointer(Void), Int32).call(cells.to_unsafe.as(Void*)).should eq(42)
+    end
+  end
+
+  it "guarantees tail calls with the tail calling convention" do
+    LLVMM::JIT.new do |jit|
+      ctx = jit.context
+      jit.module("tail") do |mod|
+        loop_fn = mod.function("count_down", Int64, Int64, Int64)
+        loop_fn.call_convention = LLVMM::CallConvention::Tail
+        loop_fn.basic_blocks.append("entry") do |builder|
+          done = loop_fn.basic_blocks.append("done")
+          step = loop_fn.basic_blocks.append("step")
+          builder.cond(builder.icmp(LLVMM::IntPredicate::EQ, loop_fn.params[0], ctx.int64.const_int(0)), done, step)
+          builder.position_at_end(done)
+          builder.ret(loop_fn.params[1])
+          builder.position_at_end(step)
+          one = ctx.int64.const_int(1)
+          call = builder.call(loop_fn.function_type, loop_fn, [builder.sub(loop_fn.params[0], one), builder.add(loop_fn.params[1], one)])
+          call.call_convention = LLVMM::CallConvention::Tail
+          call.tail_call_kind = LLVMM::TailCallKind::MustTail
+          builder.ret(call)
+        end
+        mod.function("run_count", Int64, Int64) do |func, builder|
+          call = builder.call(loop_fn.function_type, loop_fn, [func.params[0], ctx.int64.const_int(0)])
+          call.call_convention = LLVMM::CallConvention::Tail
+          builder.ret(call)
+        end
+        mod.mod.to_s.should contain("musttail call tailcc")
+      end
+
+      jit.function("run_count", Int64, Int64).call(10_000_000_i64).should eq(10_000_000_i64)
+    end
+  end
+
+  it "unloads and redefines code with resource trackers" do
+    LLVMM::JIT.new do |jit|
+      first = jit.create_resource_tracker
+      jit.module("v1", first) do |mod|
+        mod.function("version", Int32) { |_, builder| builder.ret(jit.context.int32.const_int(1)) }
+      end
+      jit.function("version", Int32).call.should eq(1)
+
+      expect_raises(Exception) do
+        jit.module("dup") do |mod|
+          mod.function("version", Int64) { |_, builder| builder.ret(jit.context.int64.const_int(9)) }
+        end
+      end
+      jit.function("version", Int32).call.should eq(1)
+
+      jit.remove(first)
+      expect_raises(Exception, "no function named 'version'") { jit.function("version", Int32) }
+      expect_raises(ArgumentError, "already removed") { jit.remove(first) }
+
+      second = jit.create_resource_tracker
+      jit.add_ir(<<-IR, second)
+        define i32 @version() {
+        entry:
+          ret i32 2
+        }
+        IR
+      jit.function("version", Int32).call.should eq(2)
+      jit.create_resource_tracker
+    end
+  end
+
+  it "records only defined functions, not declarations" do
+    LLVMM::JIT.new do |jit|
+      jit.module("decl_only") do |mod|
+        helper = mod.function("llvmm_spec_double_it", Int64, Int64)
+        mod.function("uses_helper", Int64, Int64) do |func, builder|
+          builder.ret(builder.call(helper.function_type, helper, [func.params[0]]))
+        end
+      end
+
+      expect_raises(Exception, "no function named 'llvmm_spec_double_it'") do
+        jit.function("llvmm_spec_double_it", Int64, Int64)
+      end
+    end
+  end
+
+  it "defines many host symbols at once" do
+    LLVMM::JIT.new do |jit|
+      jit.module("batch") do |mod|
+        dbl = mod.function("llvmm_spec_double_it", Int32, Int32)
+        neg = mod.function("llvmm_spec_negate", Int64, Int64)
+        mod.function("combo", Int32, Int64, Int64) do |func, builder|
+          doubled = builder.sext(builder.call(dbl.function_type, dbl, [func.params[0]]), jit.context.int64)
+          builder.ret(builder.add(doubled, builder.call(neg.function_type, neg, [func.params[1]])))
+        end
+      end
+      jit.define({
+        "llvmm_spec_double_it" => ->llvmm_spec_double_it(Int32),
+        "llvmm_spec_negate"    => ->llvmm_spec_negate(Int64),
+      })
+
+      jit.function("combo", Int32, Int64, Int64).call(25, 8_i64).should eq(42)
+
+      factor = 3
+      expect_raises(ArgumentError, "must be non-capturing") do
+        jit.define({"good" => ->llvmm_spec_negate(Int64), "bad" => ->(x : Int64) { x * factor }})
+      end
+      expect_raises(Exception) do
+        jit.define({"llvmm_spec_negate" => ->llvmm_spec_negate(Int64)})
+      end
+    end
+  end
+
+  it "propagates Crystal exceptions raised by host functions through JIT'd frames" do
+    LLVMM::JIT.new do |jit|
+      jit.module("unwind") do |mod|
+        helper = mod.function("llvmm_spec_raise_if_positive", Int32, Int32)
+        caller_fn = mod.function("via_raiser", Int32, Int32) do |func, builder|
+          builder.ret(builder.call(helper.function_type, helper, [func.params[0]]))
+        end
+        caller_fn.add_attribute("uwtable", value: "2")
+      end
+      jit.define("llvmm_spec_raise_if_positive", ->llvmm_spec_raise_if_positive(Int32))
+
+      via = jit.function("via_raiser", Int32, Int32)
+      via.call(0).should eq(0)
+      expect_raises(Exception, "positive 5") { via.call(5) }
+      via.call(-1).should eq(-1)
+    end
+  end
+
+  it "prepares target triples and data layouts on every submission path" do
+    LLVMM::JIT.new do |jit|
+      first = jit.new_module("prepared")
+      second = jit.context.new_module("caller_built")
+      int32 = jit.context.int32
+
+      {first, second}.each_with_index do |mod, index|
+        mod.target.should eq("")
+        mod.data_layout_string.should eq("")
+        func = mod.functions.add("prepared_#{index}", [] of LLVMM::Type, int32)
+        func.basic_blocks.append("entry") do |builder|
+          builder.ret(int32.const_int(40 + index))
+        end
+        jit.add_module(mod)
+        mod.target.should eq(jit.@jit.triple_string)
+        mod.data_layout_string.should eq(jit.data_layout_string)
+      end
+
+      jit.add_ir(<<-IR)
+        define i32 @prepared_ir() {
+        entry:
+          ret i32 43
+        }
+        IR
+
+      jit.function("prepared_0", Int32).call.should eq(40)
+      jit.function("prepared_1", Int32).call.should eq(41)
+      jit.function("prepared_ir", Int32).call.should eq(43)
+    end
+  end
+
+  it "rejects incompatible target triples and data layouts" do
+    LLVMM::JIT.new do |jit|
+      wrong_triple = jit.new_module("wrong_triple")
+      wrong_triple.target = "not-the-jit-target"
+      expect_raises(ArgumentError, "has target triple") do
+        jit.add_module(wrong_triple)
+      end
+
+      wrong_layout = jit.new_module("wrong_layout")
+      wrong_layout.data_layout_string = "e-p:32:32"
+      expect_raises(ArgumentError, "has data layout") do
+        jit.add_module(wrong_layout)
+      end
+    end
+  end
+
   it "survives many create/add/call/dispose cycles" do
     25.times do |i|
       LLVMM::JIT.new do |jit|
@@ -253,4 +465,13 @@ end
 
 fun llvmm_spec_double_it(x : Int32) : Int32
   x * 2
+end
+
+fun llvmm_spec_negate(x : Int64) : Int64
+  -x
+end
+
+fun llvmm_spec_raise_if_positive(x : Int32) : Int32
+  raise "positive #{x}" if x > 0
+  x
 end

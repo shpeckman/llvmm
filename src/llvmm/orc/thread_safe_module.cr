@@ -27,28 +27,31 @@ class LLVMM::Orc::ThreadSafeModule
 
   # Disposes the module. Normally unnecessary: the GC finalizer disposes it
   # unless ownership has been taken (e.g. by ORC after the module was added to
-  # a JIT). After disposal the wrapped pointer is null.
+  # a JIT). Idempotent; after disposal the wrapped pointer is null.
   def dispose : Nil
+    return if @unwrap.null?
     LibLLVMM.orc_dispose_thread_safe_module(self)
     @unwrap = LibLLVMM::OrcThreadSafeModuleRef.null
   end
 
   def finalize
-    if @dispose_on_finalize && @unwrap
-      dispose
-    end
+    dispose if @dispose_on_finalize && !@unwrap.null?
   end
 
   # Yields the underlying `LLVMM::Module` while holding the context lock. The
   # yielded module is borrowed and must not escape the block or be disposed.
-  # Raises `LLVMM::Error` if the operation fails.
+  # Block exceptions are returned to LLVM as string errors and raised by this method.
   def with_module_do(&block : LLVMM::Module ->) : Nil
     boxed = Box.box(block)
     LLVMM.assert LibLLVMM.orc_thread_safe_module_with_module_do(self, ->(ctx : Void*, m : LibLLVMM::ModuleRef) {
-      callback = Box(Proc(LLVMM::Module, Nil)).unbox(ctx)
-      context  = LLVMM::Context.new(LibLLVMM.get_module_context(m), dispose_on_finalize: false)
-      callback.call(LLVMM::Module.new(m, context))
-      Pointer(Void).null.as(LibLLVMM::ErrorRef)
+      begin
+        callback = Box(Proc(LLVMM::Module, Nil)).unbox(ctx)
+        context = LLVMM::Context.new(LibLLVMM.get_module_context(m), dispose_on_finalize: false)
+        callback.call(LLVMM::Module.new(m, context))
+        Pointer(Void).null.as(LibLLVMM::ErrorRef)
+      rescue exception
+        CallbackStore.error(exception)
+      end
     }, boxed)
   end
 

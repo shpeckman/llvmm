@@ -108,7 +108,10 @@ class LLVMM::Builder
   end
 
   # Builds a call to *func* (of function type *type*) with no arguments.
-  def call(type : LLVMM::Type, func : LLVMM::Function, name : String = "")
+  #
+  # In every `call` and `invoke` overload, *func* is either a `Function` or a
+  # `ptr` `Value` such as a loaded function pointer (an indirect call).
+  def call(type : LLVMM::Type, func : LLVMM::ValueMethods, name : String = "")
     # check_type("call", type)
     # check_func(func)
 
@@ -116,7 +119,7 @@ class LLVMM::Builder
   end
 
   # Builds a call to *func* (of function type *type*) with a single argument.
-  def call(type : LLVMM::Type, func : LLVMM::Function, arg : LLVMM::Value, name : String = "")
+  def call(type : LLVMM::Type, func : LLVMM::ValueMethods, arg : LLVMM::Value, name : String = "")
     # check_type("call", type)
     # check_func(func)
     # check_value(arg)
@@ -127,7 +130,7 @@ class LLVMM::Builder
 
   # Builds a call to *func* (of function type *type*) with the given
   # arguments.
-  def call(type : LLVMM::Type, func : LLVMM::Function, args : Array(LLVMM::Value), name : String = "")
+  def call(type : LLVMM::Type, func : LLVMM::ValueMethods, args : Array(LLVMM::Value), name : String = "")
     # check_type("call", type)
     # check_func(func)
     # check_values(args)
@@ -137,7 +140,7 @@ class LLVMM::Builder
 
   # Builds a call to *func* with the given arguments and an operand bundle
   # (e.g. a `"deopt"` or `"funclet"` bundle; see `build_operand_bundle_def`).
-  def call(type : LLVMM::Type, func : LLVMM::Function, args : Array(LLVMM::Value), name : String, bundle : LLVMM::OperandBundleDef)
+  def call(type : LLVMM::Type, func : LLVMM::ValueMethods, args : Array(LLVMM::Value), name : String, bundle : LLVMM::OperandBundleDef)
     # check_type("call", type)
     # check_func(func)
     # check_values(args)
@@ -149,7 +152,7 @@ class LLVMM::Builder
   end
 
   # Builds a call to *func* with the given arguments and an operand bundle.
-  def call(type : LLVMM::Type, func : LLVMM::Function, args : Array(LLVMM::Value), bundle : LLVMM::OperandBundleDef)
+  def call(type : LLVMM::Type, func : LLVMM::ValueMethods, args : Array(LLVMM::Value), bundle : LLVMM::OperandBundleDef)
     call(type, func, args, "", bundle)
   end
 
@@ -204,10 +207,7 @@ class LLVMM::Builder
     # Builds a `getelementptr` address computation with the given indices;
     # the `inbounds_gep` variant additionally asserts the result stays within
     # the allocated object.
-    def {{method_name.id}}(type : LLVMM::Type, value : LLVMM::Value, indices : Array(LLVMM::ValueRef), name = "")
-      # check_type({{method_name}}, type)
-      # check_value(value)
-
+    def {{method_name.id}}(type : LLVMM::Type, value : LLVMM::Value, indices : Array(LLVMM::Value), name = "")
       Value.new LibLLVMM.build_{{method_name.id}}2(self, type, value, indices.to_unsafe.as(LibLLVMM::ValueRef*), indices.size, name)
     end
 
@@ -481,7 +481,7 @@ class LLVMM::Builder
 
   # Builds an `invoke` of *fn*: the normal edge continues at *a_then*, the
   # unwind edge at *a_catch*.
-  def invoke(type : LLVMM::Type, fn : LLVMM::Function, args : Array(LLVMM::Value), a_then, a_catch, *, name = "")
+  def invoke(type : LLVMM::Type, fn : LLVMM::ValueMethods, args : Array(LLVMM::Value), a_then, a_catch, *, name = "")
     # check_type("invoke", type)
     # check_func(fn)
 
@@ -489,7 +489,7 @@ class LLVMM::Builder
   end
 
   # Builds an `invoke` of *fn* with an operand bundle.
-  def invoke(type : LLVMM::Type, fn : LLVMM::Function, args : Array(LLVMM::Value), a_then, a_catch, bundle : LLVMM::OperandBundleDef, name = "")
+  def invoke(type : LLVMM::Type, fn : LLVMM::ValueMethods, args : Array(LLVMM::Value), a_then, a_catch, bundle : LLVMM::OperandBundleDef, name = "")
     # check_type("invoke", type)
     # check_func(fn)
 

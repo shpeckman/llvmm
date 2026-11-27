@@ -2508,9 +2508,9 @@ describe "Orc/LLJIT extras and error handling" do
     reported.should_not be_empty
     reported.join(", ").should contain("lazy_missing_target")
 
-    lljit.dispose
     LibLLVMM.orc_dispose_lazy_call_through_manager(lctm)
     LibLLVMM.orc_dispose_indirect_stubs_manager(ism)
+    lljit.dispose
     es.to_unsafe.should_not eq(Pointer(Void).null)
   end
 end

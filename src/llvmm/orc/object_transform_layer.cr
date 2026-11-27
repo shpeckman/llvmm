@@ -7,8 +7,7 @@
 # objects added via `LLJIT#add_object_file` pass through this layer.
 @[Experimental("The C API wrapped by this type is marked as experimental by LLVM.")]
 class LLVMM::Orc::ObjectTransformLayer
-  protected def initialize(@unwrap : LibLLVMM::OrcObjectTransformLayerRef)
-    @transform_box = Pointer(Void).null
+  protected def initialize(@unwrap : LibLLVMM::OrcObjectTransformLayerRef, @callback_store : CallbackStore)
   end
 
   def to_unsafe
@@ -20,14 +19,18 @@ class LLVMM::Orc::ObjectTransformLayer
   #
   # The block receives a pointer to the object file's `MemoryBuffer` ref and may
   # replace the buffer through that pointer (e.g. via a dump-objects operator).
-  # The block's return value is ignored and the wrapper always reports success
-  # to LLVM, so exceptions must not escape the block. The block is kept alive by
-  # this wrapper and may be called from JIT worker threads.
+  # The block's return value is ignored. Block exceptions are returned to LLVM
+  # as string errors. The block is kept alive by the owning `LLJIT` and may be
+  # called from JIT worker threads.
   def set_transform(&transform : LibLLVMM::MemoryBufferRef* -> R) : Nil forall R
-    @transform_box = Box.box(transform)
+    box = @callback_store.keep(transform)
     LibLLVMM.orc_object_transform_layer_set_transform(self, ->(ctx : Void*, obj_in_out : LibLLVMM::MemoryBufferRef*) {
-      Box(Proc(LibLLVMM::MemoryBufferRef*, R)).unbox(ctx).call(obj_in_out)
-      Pointer(Void).null.as(LibLLVMM::ErrorRef)
-    }, @transform_box)
+      begin
+        Box(Proc(LibLLVMM::MemoryBufferRef*, R)).unbox(ctx).call(obj_in_out)
+        Pointer(Void).null.as(LibLLVMM::ErrorRef)
+      rescue exception
+        CallbackStore.error(exception)
+      end
+    }, box)
   end
 end

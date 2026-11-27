@@ -6,9 +6,7 @@
 # independently and stay valid until the owning `LLJIT` is disposed.
 @[Experimental("The C API wrapped by this type is marked as experimental by LLVM.")]
 class LLVMM::Orc::IRTransformLayer
-  protected def initialize(@unwrap : LibLLVMM::OrcIRTransformLayerRef)
-    @transform     = nil
-    @transform_box = Pointer(Void).null
+  protected def initialize(@unwrap : LibLLVMM::OrcIRTransformLayerRef, @callback_store : CallbackStore)
   end
 
   def to_unsafe
@@ -18,17 +16,19 @@ class LLVMM::Orc::IRTransformLayer
   # Sets the transform applied to every module passing through this layer.
   #
   # The block receives the module (borrowed — the layer keeps ownership) and the
-  # `MaterializationResponsibility`, and may modify the module in place. The
-  # block's return value is ignored and the wrapper always reports success to
-  # LLVM, so exceptions must not escape the block. The block is kept alive by
-  # this wrapper and may be called from JIT worker threads.
+  # `MaterializationResponsibility`, and may modify the module in place. Block
+  # exceptions are returned to LLVM as string errors. The block is kept alive by
+  # the owning `LLJIT` and may be called from JIT worker threads.
   def set_transform(&transform : ThreadSafeModule, LibLLVMM::OrcMaterializationResponsibilityRef ->) : Nil
-    @transform     = transform
-    @transform_box = Box.box(transform)
+    box = @callback_store.keep(transform)
     LibLLVMM.orc_ir_transform_layer_set_transform(self, ->(ctx : Void*, mod_in_out : LibLLVMM::OrcThreadSafeModuleRef*, mr : LibLLVMM::OrcMaterializationResponsibilityRef) {
-      tsm = ThreadSafeModule.new(mod_in_out.value, dispose_on_finalize: false)
-      Box(Proc(ThreadSafeModule, LibLLVMM::OrcMaterializationResponsibilityRef, Nil)).unbox(ctx).call(tsm, mr)
-      Pointer(Void).null.as(LibLLVMM::ErrorRef)
-    }, @transform_box)
+      begin
+        tsm = ThreadSafeModule.new(mod_in_out.value, dispose_on_finalize: false)
+        Box(Proc(ThreadSafeModule, LibLLVMM::OrcMaterializationResponsibilityRef, Nil)).unbox(ctx).call(tsm, mr)
+        Pointer(Void).null.as(LibLLVMM::ErrorRef)
+      rescue exception
+        CallbackStore.error(exception)
+      end
+    }, box)
   end
 end

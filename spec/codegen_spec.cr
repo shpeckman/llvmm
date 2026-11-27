@@ -50,6 +50,15 @@ describe "codegen and object introspection" do
     relocations.should_not be_empty
     relocations.any? { |relocation| relocation.symbol == "callee_fn" }.should be_true
     relocations.first.type_name.should_not be_empty
+    {% if flag?(:x86_64) && flag?(:linux) %}
+      relocations.each { |relocation| relocation.type_name.should start_with("R_X86_64_") }
+    {% elsif flag?(:aarch64) && flag?(:linux) %}
+      relocations.each { |relocation| relocation.type_name.should start_with("R_AARCH64_") }
+    {% elsif flag?(:x86_64) && flag?(:darwin) %}
+      relocations.each { |relocation| relocation.type_name.should start_with("X86_64_RELOC_") }
+    {% elsif flag?(:aarch64) && flag?(:darwin) %}
+      relocations.each { |relocation| relocation.type_name.should start_with("ARM64_RELOC_") }
+    {% end %}
   end
 
   it "disassembles extracted stub code bytes" do

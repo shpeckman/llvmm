@@ -47,6 +47,7 @@ class LLVMM::JIT
     {% end %}
     @arg_types = {} of String => Array(String)
     @ret_types = {} of String => String
+    @trackers = {} of UInt64 => {LLVMM::Orc::ResourceTracker, Array(String)}
     @disposed = false
     @target_machine = nil
     triple = LLVMM.default_target_triple
@@ -67,46 +68,99 @@ class LLVMM::JIT
     yield jit ensure jit.dispose
   end
 
-  # Creates a new module in this JIT's `#context` with its target triple set to the
-  # host default. The caller owns the module until `#add_module` takes ownership of it.
+  # Creates a new module in this JIT's `#context`. The caller owns the module until
+  # `#add_module` takes ownership of it. Submission sets its target triple and data
+  # layout from this JIT if they are unset.
   def new_module(name : String) : LLVMM::Module
-    @context.new_module(name).tap { |mod| mod.target = LLVMM.default_target_triple }
+    @context.new_module(name)
+  end
+
+  # Returns the data layout used by this JIT's target.
+  def data_layout_string : String
+    @jit.data_layout_string
+  end
+
+  # Creates a resource tracker for grouping submitted code. Pass it to `#module`,
+  # `#add_ir`, or `#add_module`, then call `#remove` to unload that code and free its
+  # symbol names for redefinition. The JIT owns the tracker and releases it in
+  # `#remove` or `#dispose`.
+  def create_resource_tracker : LLVMM::Orc::ResourceTracker
+    tracker = @jit.main_jit_dylib.create_resource_tracker
+    @trackers[tracker.to_unsafe.address] = {tracker, [] of String}
+    tracker
+  end
+
+  # Unloads all code submitted with *tracker* and releases the tracker. The functions
+  # it defined stop resolving, and their names can be defined again. Procs returned by
+  # `#function` or addresses returned by `#address` for those functions become invalid.
+  # Raises `ArgumentError` if *tracker* was not created by this JIT's
+  # `#create_resource_tracker` or was already removed.
+  def remove(tracker : LLVMM::Orc::ResourceTracker) : Nil
+    key = tracker.to_unsafe.address
+    entry = @trackers[key]? || raise ArgumentError.new("resource tracker does not belong to this JIT or was already removed")
+    tracker.remove
+    @trackers.delete(key)
+    entry[1].each do |name|
+      @arg_types.delete(name)
+      @ret_types.delete(name)
+    end
+    tracker.release
   end
 
   # Builds a module named *name* and yields a `ModuleBuilder`. Verifies and submits
   # the module after the block returns normally. Caller or verification exceptions
-  # leave the module unsubmitted.
-  def module(name : String, &) : Nil
+  # leave the module unsubmitted. When *tracker* is given, the module's code can be
+  # unloaded with `#remove`.
+  def module(name : String, tracker : LLVMM::Orc::ResourceTracker? = nil, &) : Nil
     mod = new_module(name)
     yield ModuleBuilder.new(mod, self)
     mod.verify
-    add_module(mod)
+    add_module(mod, tracker)
   end
 
   # Parses textual LLVM IR in *source*, verifies it, and submits the resulting module.
-  # The configured pass pipeline runs before submission.
-  def add_ir(source : String) : Nil
+  # The configured pass pipeline runs before submission. When *tracker* is given, the
+  # module's code can be unloaded with `#remove`.
+  def add_ir(source : String, tracker : LLVMM::Orc::ResourceTracker? = nil) : Nil
     buffer = LLVMM::MemoryBuffer.create_copy(source.to_slice, "jit")
     mod = @context.parse_ir(buffer)
-    mod.target = LLVMM.default_target_triple
     mod.verify
-    add_module(mod)
+    add_module(mod, tracker)
   end
 
   # Takes ownership of *mod* and adds it to the main JITDyLib for compilation.
   # The module must have been built in this JIT's `#context` (see `#new_module`) and
-  # must not be disposed, modified, or added again afterwards. The signatures of the
-  # module's functions are recorded for the runtime checks performed by `#function`.
-  # When the JIT was created with *passes*, that pipeline runs before ownership transfer.
-  def add_module(mod : LLVMM::Module) : Nil
+  # must not be disposed, modified, or added again afterwards. Unset target triples
+  # and data layouts inherit this JIT's values; incompatible values raise
+  # `ArgumentError`. The signatures of the
+  # functions the module defines are recorded for the runtime checks performed by
+  # `#function`; declarations are not recorded. When the JIT was created with
+  # *passes*, that pipeline runs before ownership transfer.
+  #
+  # When *tracker* is given (see `#create_resource_tracker`), the module's code can be
+  # unloaded with `#remove`. Raises when the module defines a name that is already
+  # defined, or when *tracker* does not belong to this JIT.
+  def add_module(mod : LLVMM::Module, tracker : LLVMM::Orc::ResourceTracker? = nil) : Nil
+    entry = tracker.try { |t| @trackers[t.to_unsafe.address]? || raise ArgumentError.new("resource tracker does not belong to this JIT or was already removed") }
+    prepare(mod)
     optimize(mod)
+    signatures = [] of {String, Array(String), String}
     mod.functions.each do |func|
+      next if func.basic_blocks.size == 0
       fun_ty = func.function_type
-      @arg_types[func.name] = fun_ty.params_types.map(&.inspect)
-      @ret_types[func.name] = fun_ty.return_type.inspect
+      signatures << {func.name, fun_ty.params_types.map(&.inspect), fun_ty.return_type.inspect}
     end
     tsm = LLVMM::Orc::ThreadSafeModule.new(mod, @ts_ctx)
-    @jit.add_llvm_ir_module(@jit.main_jit_dylib, tsm)
+    if tracker
+      @jit.add_llvm_ir_module_with_rt(tracker, tsm)
+    else
+      @jit.add_llvm_ir_module(@jit.main_jit_dylib, tsm)
+    end
+    signatures.each do |name, args, ret|
+      @arg_types[name] = args
+      @ret_types[name] = ret
+      entry[1] << name if entry
+    end
   end
 
   # Lets JIT'd code resolve symbols against the current process by adding a dynamic
@@ -125,20 +179,41 @@ class LLVMM::JIT
   # Raises `ArgumentError` for a closure, whose captured state cannot be represented
   # by an absolute function address.
   def define(name : String, function : Proc) : Nil
-    raise ArgumentError.new("JIT host functions must be non-capturing") if function.closure?
-    define(name, Pointer(Void).new(function.pointer.address))
+    define_absolute([{name, host_address(function)}])
   end
 
   # Defines *name* as an absolute symbol pointing at *address* in the main JITDyLib,
   # e.g. to expose a Crystal `fun` to JIT'd code.
   def define(name : String, address : Void*) : Nil
-    session = LibLLVMM.orc_lljit_get_execution_session(@jit)
-    entry = LibLLVMM.orc_execution_session_intern(session, name.check_no_null_byte)
-    pairs = LibC.malloc(LibC::SizeT.new(sizeof(LibLLVMM::OrcCSymbolMapPair))).as(LibLLVMM::OrcCSymbolMapPairs)
-    pairs[0] = LibLLVMM::OrcCSymbolMapPair.new(name: entry, address: address.address.to_u64)
-    unit = LibLLVMM.orc_absolute_symbols(pairs, LibC::SizeT.new(1))
-    LLVMM.assert LibLLVMM.orc_jit_dylib_define(@jit.main_jit_dylib, unit)
-    LibC.free(pairs.as(Void*))
+    define_absolute([{name, address.address}])
+  end
+
+  # Defines every name in *symbols* as an absolute symbol in one step. Values are
+  # non-capturing procs or raw addresses, as in the single-symbol overloads.
+  #
+  # Nothing is defined when any value is a closure (raises `ArgumentError`) or any
+  # name is already defined.
+  #
+  # ```
+  # jit.define({
+  #   "rt_cons" => ->rt_cons(UInt64, UInt64),
+  #   "rt_car"  => ->rt_car(UInt64),
+  # })
+  # ```
+  def define(symbols : Hash(String, T)) : Nil forall T
+    define_absolute(symbols.map { |name, value| {name, host_address(value)} })
+  end
+
+  # Returns the address of the JIT-compiled symbol *name*, compiling it on demand.
+  #
+  # Unlike `#function`, no signature is checked; the caller must know the symbol's
+  # type, e.g. to store a function pointer in JIT'd data. Raises if the symbol is
+  # not defined or resolves to a null address. The address is valid until the
+  # symbol is removed with `#remove` or the JIT is disposed.
+  def address(name : String) : Void*
+    address = @jit.lookup(name)
+    raise "JIT symbol '#{name}' resolved to a null address" if address.null?
+    address
   end
 
   # Looks up the JIT-compiled function *name* and returns it as a callable Crystal
@@ -166,8 +241,7 @@ class LLVMM::JIT
   def function(name : String, *types : *T) forall T
     expected_args, expected_ret = signature_types(*types)
     verify_signature!(name, expected_args, expected_ret)
-    address = @jit.lookup(name)
-    raise "JIT symbol '#{name}' resolved to a null address" if address.null?
+    address = address(name)
     {{ (
          args = [] of String
          T.type_vars.each_with_index do |t, i|
@@ -181,12 +255,14 @@ class LLVMM::JIT
        ).id }}
   end
 
-  # Disposes the underlying `Orc::LLJIT` instance and its thread-safe context.
-  # Idempotent. Invalidates `#context`, all added modules, and every proc returned
-  # by `#function`.
+  # Disposes the underlying `Orc::LLJIT` instance, its thread-safe context, and every
+  # resource tracker created by `#create_resource_tracker`. Idempotent. Invalidates
+  # `#context`, all added modules, every tracker, and every proc returned by `#function`.
   def dispose : Nil
     return if @disposed
     @disposed = true
+    @trackers.each_value { |(tracker, _)| tracker.release }
+    @trackers.clear
     @jit.dispose
     @ts_ctx.dispose
   end
@@ -221,6 +297,50 @@ class LLVMM::JIT
       {% end %}
     {% end %}
     {expected_args, expected_ret}
+  end
+
+  private def host_address(function : Proc) : UInt64
+    raise ArgumentError.new("JIT host functions must be non-capturing") if function.closure?
+    function.pointer.address
+  end
+
+  private def host_address(address : Void*) : UInt64
+    address.address
+  end
+
+  private def define_absolute(symbols : Array({String, UInt64})) : Nil
+    return if symbols.empty?
+    session = LibLLVMM.orc_lljit_get_execution_session(@jit)
+    pairs = symbols.map do |name, address|
+      entry = LibLLVMM.orc_execution_session_intern(session, name.check_no_null_byte)
+      flags = LibLLVMM::JITSymbolFlags.new(
+        generic_flags: (LibLLVMM::JITSymbolGenericFlags::Exported | LibLLVMM::JITSymbolGenericFlags::Callable).value,
+        target_flags: 0_u8
+      )
+      LibLLVMM::OrcCSymbolMapPair.new(name: entry, address: address, flags: flags)
+    end
+    unit = LibLLVMM.orc_absolute_symbols(pairs.to_unsafe, LibC::SizeT.new(pairs.size))
+    error = LibLLVMM.orc_jit_dylib_define(@jit.main_jit_dylib, unit)
+    LibLLVMM.orc_dispose_materialization_unit(unit) if error
+    LLVMM.assert error
+  end
+
+  private def prepare(mod : LLVMM::Module) : Nil
+    expected_triple = @jit.triple_string
+    triple = mod.target
+    if triple.empty?
+      mod.target = expected_triple
+    elsif triple != expected_triple
+      raise ArgumentError.new("JIT module '#{mod.name}' has target triple #{triple.inspect}, not #{expected_triple.inspect}")
+    end
+
+    expected_layout = @jit.data_layout_string
+    layout = mod.data_layout_string
+    if layout.empty?
+      mod.data_layout_string = expected_layout
+    elsif layout != expected_layout
+      raise ArgumentError.new("JIT module '#{mod.name}' has data layout #{layout.inspect}, not #{expected_layout.inspect}")
+    end
   end
 
   private def optimize(mod : LLVMM::Module) : Nil

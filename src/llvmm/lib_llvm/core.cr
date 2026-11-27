@@ -39,6 +39,7 @@ lib LibLLVMM
   fun clone_module = LLVMCloneModule(m : ModuleRef) : ModuleRef
   fun get_module_identifier = LLVMGetModuleIdentifier(m : ModuleRef, len : SizeT*) : Char*
   fun set_module_identifier = LLVMSetModuleIdentifier(m : ModuleRef, ident : Char*, len : SizeT)
+  fun get_target = LLVMGetTarget(m : ModuleRef) : Char*
   fun set_target = LLVMSetTarget(m : ModuleRef, triple : Char*)
   fun set_data_layout = LLVMSetDataLayout(m : ModuleRef, data_layout : Char*)
   fun get_data_layout_str = LLVMGetDataLayoutStr(m : ModuleRef) : Char*

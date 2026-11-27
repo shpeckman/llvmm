@@ -17,7 +17,7 @@
 # ```
 @[Experimental("The C API wrapped by this type is marked as experimental by LLVM.")]
 class LLVMM::Orc::LLJIT
-  protected def initialize(@unwrap : LibLLVMM::OrcLLJITRef)
+  protected def initialize(@unwrap : LibLLVMM::OrcLLJITRef, @callback_store : CallbackStore)
   end
 
   # Builds a JIT from *builder*, consuming it: ownership of the builder transfers
@@ -25,35 +25,48 @@ class LLVMM::Orc::LLJIT
   def self.new(builder : LLJITBuilder)
     builder.take_ownership { raise "Failed to take ownership of LLVMM::Orc::LLJITBuilder" }
     LLVMM.assert LibLLVMM.orc_create_lljit(out unwrap, builder)
-    new(unwrap)
+    jit = new(unwrap, builder.callback_store)
+    if creator = builder.object_linking_layer_creator
+      if exception = creator.exception
+        jit.dispose
+        raise exception
+      end
+    end
+    jit
   end
 
   def to_unsafe
     @unwrap
   end
 
-  # Disposes the JIT, releasing all compiled code and resources. Also runs on
-  # `finalize` if never called. The instance must not be used afterwards.
+  protected def callback_store : CallbackStore
+    @callback_store
+  end
+
+  # Disposes the JIT, releasing all compiled code and resources. Idempotent; also
+  # runs on `finalize` if never called. The instance must not be used afterwards.
   def dispose : Nil
+    return if @unwrap.null?
+    @callback_store.dispose_dependents
     LLVMM.assert LibLLVMM.orc_dispose_lljit(self)
     @unwrap = LibLLVMM::OrcLLJITRef.null
   end
 
   def finalize
-    if @unwrap
-      LibLLVMM.orc_dispose_lljit(self)
-    end
+    return if @unwrap.null?
+    @callback_store.dispose_dependents
+    LibLLVMM.orc_dispose_lljit(self)
   end
 
   # The JIT's main `JITDylib`: the default dylib for `#add_llvm_ir_module`,
   # `#add_object_file`, and `#lookup`. Borrowed; owned by this instance.
   def main_jit_dylib : JITDylib
-    JITDylib.new(LibLLVMM.orc_lljit_get_main_jit_dylib(self))
+    JITDylib.new(LibLLVMM.orc_lljit_get_main_jit_dylib(self), @callback_store)
   end
 
   # The `ExecutionSession` this JIT runs in. Borrowed; owned by this instance.
   def execution_session : ExecutionSession
-    ExecutionSession.new(LibLLVMM.orc_lljit_get_execution_session(self))
+    ExecutionSession.new(LibLLVMM.orc_lljit_get_execution_session(self), @callback_store)
   end
 
   # The target triple this JIT was built for.
@@ -81,13 +94,13 @@ class LLVMM::Orc::LLJIT
   # The object transform layer sitting in front of `#obj_linking_layer`.
   # Borrowed; owned by this instance.
   def obj_transform_layer : ObjectTransformLayer
-    ObjectTransformLayer.new(LibLLVMM.orc_lljit_get_obj_transform_layer(self))
+    ObjectTransformLayer.new(LibLLVMM.orc_lljit_get_obj_transform_layer(self), @callback_store)
   end
 
   # The IR transform layer sitting in front of the compile layer.
   # Borrowed; owned by this instance.
   def ir_transform_layer : IRTransformLayer
-    IRTransformLayer.new(LibLLVMM.orc_lljit_get_ir_transform_layer(self))
+    IRTransformLayer.new(LibLLVMM.orc_lljit_get_ir_transform_layer(self), @callback_store)
   end
 
   # The global symbol prefix for the target (e.g. `'_'` on Mach-O), or `'\0'`

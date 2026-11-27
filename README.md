@@ -82,6 +82,10 @@ Pass `passes: "default<O2>"` to `LLVMM::JIT.new` to optimize every module before
 submission. `jit.add_ir(source)` parses, verifies, optimizes, and submits textual
 LLVM IR using the same JIT context and typed function lookup.
 
+Every submitted module whose target triple or data layout is unset inherits the
+JIT's (`jit.data_layout_string`). A module built for a different triple or data
+layout raises `ArgumentError`.
+
 ### Linking external symbols
 
 JIT'd code can call into the host process or into shared libraries:
@@ -99,6 +103,38 @@ jit.define("my_helper", ->my_helper(Int32))
 
 The `Proc` overload of `jit.define` accepts non-capturing functions and rejects
 closures. The existing `Void*` overload remains available for raw addresses.
+`jit.define(hash)` defines several host symbols at once; either all are defined
+or none are.
+
+```crystal
+jit.define({"my_helper" => ->my_helper(Int32), "other" => ->other(Int32)})
+```
+
+Crystal exceptions raised in host functions propagate through JIT-compiled frames.
+
+### Unloading and redefining code
+
+Modules added with a resource tracker can be removed again, which frees their
+code and lets their symbols be defined anew:
+
+```crystal
+tracker = jit.create_resource_tracker
+jit.module("v1", tracker) { |mod| ... }
+jit.remove(tracker)                    # unloads every module added with tracker
+jit.module("v2") { |mod| ... }         # may redefine the same names
+```
+
+`jit.add_module` and `jit.add_ir` accept the same optional tracker. A tracker is
+released by `jit.remove` and cannot be used again.
+
+### Function addresses, indirect and tail calls
+
+`jit.address(name)` returns the address of a compiled symbol as `Void*`, for
+storing in tables or passing to JIT code. `Builder#call` and `Builder#invoke`
+accept either a `Function` or a `ptr` value plus the function type, so JIT code
+can call through function pointers. Guaranteed tail calls use
+`CallConvention::Tail` on both the callee and the call, with
+`call.tail_call_kind = TailCallKind::MustTail`.
 
 ## Beyond the JIT facade
 
@@ -112,6 +148,50 @@ closures. The existing `Void*` overload remains available for raw addresses.
 - `LLVMM::DIBuilder` — debug metadata
 - `LLVMM.init_native_target` / `LLVMM.init_all_targets` — target initialization
 
+### ORC callbacks, custom materialization and lazy compilation
+
+Callbacks registered through the ORC wrappers (`ExecutionSession#on_error`,
+`IRTransformLayer#set_transform`, `ObjectTransformLayer#set_transform`,
+`JITDylib#link_symbols_from_current_process` filters,
+`LLJITBuilder#set_object_linking_layer_creator`) stay alive as long as the `LLJIT`,
+even when registered on a temporary wrapper. Exceptions raised inside them never
+cross into LLVM: transforms report them as LLVM errors, symbol filters reject the
+symbol, error reporters ignore them, and a failing object-linking-layer creator
+makes `LLJIT.new` re-raise.
+
+`ExecutionSession#lookup` resolves names across JITDylibs in an explicit search
+order and returns a `Hash(String, Void*)`:
+
+```crystal
+session = lljit.execution_session
+session.lookup(
+  [{lljit.main_jit_dylib, LLVMM::Orc::JITDylibLookupFlags::MatchAllSymbols}],
+  [{"answer", LLVMM::Orc::SymbolLookupFlags::RequiredSymbol}]
+) # => {"answer" => Pointer(Void)@0x...}
+```
+
+`MaterializationUnit.custom` defines symbols whose code is produced only when one
+is first looked up. The block receives a `MaterializationResponsibility`, which
+must resolve and emit every covered symbol (`notify_resolved`, `notify_emitted`),
+or fail, replace or delegate them. A raising block fails materialization.
+
+```crystal
+flags = LibLLVMM::JITSymbolFlags.new(
+  generic_flags: (LibLLVMM::JITSymbolGenericFlags::Exported | LibLLVMM::JITSymbolGenericFlags::Callable).value,
+  target_flags: 0_u8)
+unit = LLVMM::Orc::MaterializationUnit.custom("lazy", [{session.intern("answer"), flags}]) do |mr|
+  mr.notify_resolved([{session.intern("answer"), address}])
+  mr.notify_emitted
+end
+lljit.main_jit_dylib.define(unit)
+```
+
+`MaterializationUnit.absolute` and `JITDylib#define(symbol, address)` define
+absolute symbols. `MaterializationUnit.lazy_reexports` with an
+`IndirectStubsManager` and a `LazyCallThroughManager` creates stubs that compile
+their target on first call. The `LLJIT` disposes a `LazyCallThroughManager`
+created for its session before itself.
+
 ## Development
 
 ```sh
@@ -120,6 +200,7 @@ make spec-21        # run against a specific version (llvm-config-21)
 make matrix         # run against every installed supported LLVM version
 make matrix-strict  # same, but fail if any supported version is missing
 make api-diff       # diff bindings against the llvm-c headers of the newest llvmorg tag
+make relocation-names TAG=llvmorg-20.1.8  # regenerate relocation name tables (default: newest tag)
 make docs           # generate API documentation into docs/
 ```
 

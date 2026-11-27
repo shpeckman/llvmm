@@ -7,10 +7,12 @@
 # ever built, the builder is disposed on `finalize` or via `#dispose`.
 @[Experimental("The C API wrapped by this type is marked as experimental by LLVM.")]
 class LLVMM::Orc::LLJITBuilder
+  @object_linking_layer_creator : ObjectLinkingLayerCreator?
+
   protected def initialize(@unwrap : LibLLVMM::OrcLLJITBuilderRef)
-    @dispose_on_finalize              = true
-    @object_linking_layer_creator     = nil
-    @object_linking_layer_creator_box = Pointer(Void).null
+    @dispose_on_finalize = true
+    @callback_store = CallbackStore.new
+    @object_linking_layer_creator = nil
   end
 
   # Creates a builder with default configuration.
@@ -22,29 +24,42 @@ class LLVMM::Orc::LLJITBuilder
     @unwrap
   end
 
+  protected def callback_store : CallbackStore
+    @callback_store
+  end
+
+  protected def object_linking_layer_creator : ObjectLinkingLayerCreator?
+    @object_linking_layer_creator
+  end
+
   # Sets a custom creator for the object linking layer. The block receives the
   # `ExecutionSession` and target triple, and must return a raw
   # `LibLLVMM::OrcObjectLayerRef` that the built JIT adopts. The block is kept
-  # alive by this builder for as long as the resulting `LLJIT` may call it.
+  # alive by this builder and the resulting `LLJIT`. If the block raises, `LLJIT.new`
+  # cleans up the partially built JIT and re-raises the exception.
   def set_object_linking_layer_creator(&creator : ExecutionSession, String -> LibLLVMM::OrcObjectLayerRef) : Nil
-    @object_linking_layer_creator     = creator
-    @object_linking_layer_creator_box = Box.box(creator)
+    callback = ObjectLinkingLayerCreator.new(creator, @callback_store)
+    @object_linking_layer_creator = callback
+    box = @callback_store.keep(callback)
     LibLLVMM.orc_lljit_builder_set_object_linking_layer_creator(self, ->(ctx : Void*, es : LibLLVMM::OrcExecutionSessionRef, triple : LibLLVMM::Char*) {
-      Box(Proc(ExecutionSession, String, LibLLVMM::OrcObjectLayerRef)).unbox(ctx).call(ExecutionSession.new(es), String.new(triple))
-    }, @object_linking_layer_creator_box)
+      begin
+        Box(ObjectLinkingLayerCreator).unbox(ctx).call(es, String.new(triple))
+      rescue
+        LibLLVMM.orc_create_rt_dyld_object_linking_layer_with_section_memory_manager(es)
+      end
+    }, box)
   end
 
-  # Disposes the builder without building an `LLJIT`. Also runs on `finalize`
-  # unless ownership was transferred to an `LLJIT`.
+  # Disposes the builder without building an `LLJIT`. Idempotent; also runs on
+  # `finalize` unless ownership was transferred to an `LLJIT`.
   def dispose : Nil
+    return if @unwrap.null?
     LibLLVMM.orc_dispose_lljit_builder(self)
     @unwrap = LibLLVMM::OrcLLJITBuilderRef.null
   end
 
   def finalize
-    if @dispose_on_finalize && @unwrap
-      dispose
-    end
+    dispose if @dispose_on_finalize && !@unwrap.null?
   end
 
   # Internal ownership hand-off: disarms this builder's finalizer on the first

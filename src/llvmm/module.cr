@@ -42,6 +42,11 @@ class LLVMM::Module
     LibLLVMM.set_module_identifier(self, name, name.bytesize)
   end
 
+  # Returns the module's target triple, or an empty string if unset.
+  def target : String
+    String.new LibLLVMM.get_target(self)
+  end
+
   # Sets the module's target triple.
   def target=(target)
     LibLLVMM.set_target(self, target)

@@ -59,7 +59,8 @@ lib LibLLVMM
 
   struct OrcCSymbolMapPair
     name    : OrcSymbolStringPoolEntryRef
-    address : UInt64
+    address : OrcExecutorAddress
+    flags   : JITSymbolFlags
   end
 
   alias OrcCSymbolMapPairs = OrcCSymbolMapPair*

@@ -443,13 +443,24 @@ module LLVMM
     ReturnStatusAction # verifier will just return 1
   end
 
-  # Calling conventions (values match LLVM's `LLVMCallConv`).
+  # Calling conventions (values match LLVM's `llvm::CallingConv::ID`).
+  #
+  # `Tail` (`tailcc`) and `SwiftTail` guarantee tail calls for call sites marked
+  # `TailCallKind::MustTail` when caller and callee share the convention.
   enum CallConvention
     C            =  0
     Fast         =  8
     Cold         =  9
+    GHC          = 10
+    HiPE         = 11
     WebKit_JS    = 12
     AnyReg       = 13
+    PreserveMost = 14
+    PreserveAll  = 15
+    Swift        = 16
+    CXX_FastTLS  = 17
+    Tail         = 18
+    SwiftTail    = 20
     X86_StdCall  = 64
     X86_FastCall = 65
   end

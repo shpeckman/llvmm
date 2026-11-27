@@ -7,6 +7,7 @@ lib LibLLVMM
 
   fun create_binary = LLVMCreateBinary(mem_buf : MemoryBufferRef, context : ContextRef, error_message : Char**) : BinaryRef
   fun dispose_binary = LLVMDisposeBinary(br : BinaryRef)
+  fun binary_copy_memory_buffer = LLVMBinaryCopyMemoryBuffer(br : BinaryRef) : MemoryBufferRef
 
   fun object_file_copy_section_iterator = LLVMObjectFileCopySectionIterator(br : BinaryRef) : SectionIteratorRef
   fun object_file_is_section_iterator_at_end = LLVMObjectFileIsSectionIteratorAtEnd(br : BinaryRef, si : SectionIteratorRef) : Bool

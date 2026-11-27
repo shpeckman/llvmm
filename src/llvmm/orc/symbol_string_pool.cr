@@ -54,4 +54,11 @@ class LLVMM::Orc::SymbolStringPoolEntry
     LibLLVMM.orc_release_symbol_string_pool_entry(to_unsafe)
     @unwrap = LibLLVMM::OrcSymbolStringPoolEntryRef.null
   end
+
+  protected def take_ownership : LibLLVMM::OrcSymbolStringPoolEntryRef
+    raise "Symbol string pool entry has no owned reference" if @unwrap.null?
+    entry = @unwrap
+    @unwrap = LibLLVMM::OrcSymbolStringPoolEntryRef.null
+    entry
+  end
 end

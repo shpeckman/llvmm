@@ -8,9 +8,7 @@
 # `ExecutionSession#create_jit_dylib`; this wrapper never takes ownership.
 @[Experimental("The C API wrapped by this type is marked as experimental by LLVM.")]
 class LLVMM::Orc::JITDylib
-  protected def initialize(@unwrap : LibLLVMM::OrcJITDylibRef)
-    @symbol_filter = nil
-    @symbol_filter_box = Pointer(Void).null
+  protected def initialize(@unwrap : LibLLVMM::OrcJITDylibRef, @callback_store : CallbackStore)
   end
 
   def to_unsafe
@@ -28,6 +26,24 @@ class LLVMM::Orc::JITDylib
   # borrowed from the dylib: calling `ResourceTracker#release` on it raises.
   def default_resource_tracker : ResourceTracker
     ResourceTracker.new(LibLLVMM.orc_jit_dylib_get_default_resource_tracker(self), owned: false)
+  end
+
+  # Defines *symbol* as an absolute *address*, consuming the symbol reference.
+  def define(symbol : SymbolStringPoolEntry, address : Void*) : Nil
+    unit = MaterializationUnit.absolute(symbol, address)
+    begin
+      define(unit)
+    ensure
+      unit.dispose
+    end
+  end
+
+  # Adds *unit* to this dylib. Success consumes *unit*; failure leaves ownership
+  # with the caller so it can be disposed.
+  def define(unit : MaterializationUnit) : Nil
+    unit.adopt(@callback_store)
+    LLVMM.assert LibLLVMM.orc_jit_dylib_define(self, unit)
+    unit.take_ownership
   end
 
   # Removes all symbol definitions and resource trackers from the dylib.
@@ -54,15 +70,19 @@ class LLVMM::Orc::JITDylib
   # Same as `link_symbols_from_current_process(global_prefix)`, but only
   # symbols for which the *filter* block returns `true` are exposed.
   #
-  # The filter is kept alive by this wrapper; it must not capture state that
-  # becomes invalid before the JIT is disposed.
+  # The filter is kept alive by the owning `LLJIT`; it must not capture state that
+  # becomes invalid before the JIT is disposed. A filter exception rejects the symbol
+  # because this C callback has no error channel.
   def link_symbols_from_current_process(global_prefix : Char, &filter : String -> Bool) : Nil
-    @symbol_filter = filter
-    @symbol_filter_box = Box.box(filter)
+    box = @callback_store.keep(filter)
     LLVMM.assert LibLLVMM.orc_create_dynamic_library_search_generator_for_process(out dg, global_prefix.ord.to_u8, ->(ctx : Void*, sym : LibLLVMM::OrcSymbolStringPoolEntryRef) {
-      name = String.new(LibLLVMM.orc_symbol_string_pool_entry_str(sym))
-      Box(Proc(String, Bool)).unbox(ctx).call(name) ? 1 : 0
-    }, @symbol_filter_box)
+      begin
+        name = String.new(LibLLVMM.orc_symbol_string_pool_entry_str(sym))
+        Box(Proc(String, Bool)).unbox(ctx).call(name) ? 1 : 0
+      rescue
+        0
+      end
+    }, box)
     LibLLVMM.orc_jit_dylib_add_generator(self, dg)
   end
 
