@@ -1,10 +1,19 @@
 # spec/orc_api_spec.cr
 require "./spec_helper"
 
+private def orc_spec_context : Tuple(LLVMM::Orc::ThreadSafeContext, LLVMM::Context)
+  {% if LibLLVMM::IS_LT_210 %}
+    ts_context = LLVMM::Orc::ThreadSafeContext.new
+    {ts_context, ts_context.context}
+  {% else %}
+    context = LLVMM::Context.new
+    {LLVMM::Orc::ThreadSafeContext.new(context), context}
+  {% end %}
+end
+
 private def with_lljit(&)
   LLVMM.init_native_target
-  ts_context = LLVMM::Orc::ThreadSafeContext.new
-  context = ts_context.context
+  ts_context, context = orc_spec_context
   lljit = LLVMM::Orc::LLJIT.new(LLVMM::Orc::LLJITBuilder.new)
   begin
     yield lljit, context, ts_context
@@ -143,8 +152,7 @@ describe LLVMM::Orc do
   end
 
   it "returns module callback exceptions as LLVM errors" do
-    ts_context = LLVMM::Orc::ThreadSafeContext.new
-    context = ts_context.context
+    ts_context, context = orc_spec_context
     mod = context.new_module("callback_error")
     tsm = LLVMM::Orc::ThreadSafeModule.new(mod, ts_context)
 
