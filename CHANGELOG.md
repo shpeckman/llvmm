@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to `JIT#module`, `JIT#add_module`, and `JIT#add_ir` for unloading code
 - `JIT#address` returns the address of a compiled symbol
 - `JIT#define(Hash)` defines several host symbols atomically
+- `JIT#compile` compiles a module to object bytes and `JIT#add_object` links
+  object bytes, so compiled code can be cached across processes
+- `JIT.new` takes an *opt_level* for code generation
 - Indirect calls: `Builder#call` and `Builder#invoke` accept a `ptr` value
 - `CallConvention` members `GHC`, `HiPE`, `PreserveMost`, `PreserveAll`, `Swift`,
   `CXX_FastTLS`, `Tail`, and `SwiftTail`

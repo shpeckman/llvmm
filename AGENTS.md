@@ -68,6 +68,9 @@ with `--static` links LLVM statically. MSVC builds without `--static` link
 - `JIT#add_module` takes ownership of the module; do not use or dispose it afterwards.
 - Only functions with a body are registered for `JIT#function`; declarations of
   external symbols are not.
+- `JIT#compile` returns object bytes and frees the module, like `JIT#add_module`; objects
+  are host-specific (host CPU features, *opt_level*). Code loaded with
+  `JIT#add_object` resolves only through `JIT#address`, not `JIT#function`.
 - Defining a name twice in the same JIT raises. To redefine, add the first version
   with a resource tracker and `JIT#remove` it first. A removed tracker is released
   and cannot be reused.

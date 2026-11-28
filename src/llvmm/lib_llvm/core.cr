@@ -37,6 +37,7 @@ lib LibLLVMM
 
   fun module_create_with_name_in_context = LLVMModuleCreateWithNameInContext(module_id : Char*, c : ContextRef) : ModuleRef
   fun clone_module = LLVMCloneModule(m : ModuleRef) : ModuleRef
+  fun dispose_module = LLVMDisposeModule(m : ModuleRef)
   fun get_module_identifier = LLVMGetModuleIdentifier(m : ModuleRef, len : SizeT*) : Char*
   fun set_module_identifier = LLVMSetModuleIdentifier(m : ModuleRef, ident : Char*, len : SizeT)
   fun get_target = LLVMGetTarget(m : ModuleRef) : Char*

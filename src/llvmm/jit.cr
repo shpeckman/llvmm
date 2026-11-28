@@ -8,9 +8,9 @@
 # wraps is marked experimental by LLVM.
 #
 # Construction initializes the native target (`LLVMM.init_native_target`) and creates
-# a target machine for the host CPU and its features (default optimization level, PIC relocation,
-# GlobalISel disabled). The optional *passes* argument runs a new-pass-manager
-# pipeline on every submitted module. The JIT owns the underlying `Orc::LLJIT`
+# a target machine for the host CPU and its features (PIC relocation, GlobalISel
+# disabled) that generates code at *opt_level*. The optional *passes* argument runs
+# a new-pass-manager pipeline on every submitted module. The JIT owns the underlying `Orc::LLJIT`
 # instance, its thread-safe context, and every submitted module; `#dispose` releases
 # all of them and also runs on GC finalization. Prefer the block form of `.new` to
 # guarantee disposal:
@@ -34,7 +34,7 @@ class LLVMM::JIT
 
   @target_machine : LLVMM::TargetMachine?
 
-  def initialize(*, @passes : String? = nil)
+  def initialize(*, @passes : String? = nil, @opt_level : LLVMM::CodeGenOptLevel = LLVMM::CodeGenOptLevel::Default)
     LLVMM.init_native_target
     @ts_ctx = uninitialized LLVMM::Orc::ThreadSafeContext
     @context = uninitialized LLVMM::Context
@@ -52,7 +52,7 @@ class LLVMM::JIT
     @target_machine = nil
     triple = LLVMM.default_target_triple
     machine = LibLLVMM.create_target_machine(LLVMM::Target.from_triple(triple), triple, LLVMM.host_cpu_name, LLVMM.host_cpu_features,
-      LLVMM::CodeGenOptLevel::Default, LLVMM::RelocMode::PIC, LLVMM::CodeModel::Default)
+      @opt_level, LLVMM::RelocMode::PIC, LLVMM::CodeModel::Default)
     raise "Couldn't create target machine for #{triple}" if machine.null?
     LibLLVMM.set_target_machine_global_isel(machine, false)
     jtmb = LibLLVMM.orc_jit_target_machine_builder_create_from_target_machine(machine)
@@ -63,8 +63,8 @@ class LLVMM::JIT
 
   # Creates a JIT and yields it, disposing it when the block returns. When
   # *passes* is given, every submitted module runs that new-pass-manager pipeline.
-  def self.new(*, passes : String? = nil, &)
-    jit = new(passes: passes)
+  def self.new(*, passes : String? = nil, opt_level : LLVMM::CodeGenOptLevel = LLVMM::CodeGenOptLevel::Default, &)
+    jit = new(passes: passes, opt_level: opt_level)
     yield jit ensure jit.dispose
   end
 
@@ -160,6 +160,45 @@ class LLVMM::JIT
       @arg_types[name] = args
       @ret_types[name] = ret
       entry[1] << name if entry
+    end
+  end
+
+  # Compiles *mod* to an object file for this JIT's target and returns its
+  # bytes, which `#add_object` can load into this or a later JIT on the same
+  # host. Like `#add_module`, sets an unset target triple and data layout,
+  # raises `ArgumentError` for incompatible ones and runs the JIT's *passes*
+  # first. Takes ownership of *mod* and frees it, like `#add_module`; do not
+  # use it afterwards.
+  def compile(mod : LLVMM::Module) : Bytes
+    mod.take_ownership { raise ArgumentError.new("JIT module was already added or compiled") }
+    begin
+      prepare(mod)
+      optimize(mod)
+      buffer = target_machine.emit_obj_to_memory_buffer(mod)
+      begin
+        buffer.to_slice.dup
+      ensure
+        buffer.dispose
+      end
+    ensure
+      LibLLVMM.dispose_module(mod)
+    end
+  end
+
+  # Links the object file *object* into the main JITDyLib, for example one
+  # returned by `#compile`. Its symbols resolve through `#address`; `#function`
+  # does not know their signatures. When *tracker* is given, the object's code
+  # can be unloaded with `#remove`. Raises when the object defines a name that
+  # is already defined or LLVM cannot load it.
+  def add_object(object : Bytes, tracker : LLVMM::Orc::ResourceTracker? = nil) : Nil
+    if tracker
+      @trackers[tracker.to_unsafe.address]? || raise ArgumentError.new("resource tracker does not belong to this JIT or was already removed")
+    end
+    buffer = LLVMM::MemoryBuffer.create_copy(object, "jit-object")
+    if tracker
+      @jit.add_object_file_with_rt(tracker, buffer)
+    else
+      @jit.add_object_file(@jit.main_jit_dylib, buffer)
     end
   end
 
@@ -347,12 +386,17 @@ class LLVMM::JIT
     passes = @passes
     return unless passes
 
-    machine = @target_machine ||= begin
-      triple = LLVMM.default_target_triple
-      LLVMM::Target.from_triple(triple).create_target_machine(triple, LLVMM.host_cpu_name, LLVMM.host_cpu_features)
-    end
     LLVMM::PassBuilderOptions.new do |options|
-      LLVMM.run_passes(mod, passes, machine, options)
+      LLVMM.run_passes(mod, passes, target_machine, options)
+    end
+  end
+
+  private def target_machine : LLVMM::TargetMachine
+    @target_machine ||= begin
+      triple = LLVMM.default_target_triple
+      machine = LLVMM::Target.from_triple(triple).create_target_machine(triple, LLVMM.host_cpu_name, LLVMM.host_cpu_features, @opt_level)
+      machine.enable_global_isel = false
+      machine
     end
   end
 

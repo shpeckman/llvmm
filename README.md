@@ -86,6 +86,28 @@ Every submitted module whose target triple or data layout is unset inherits the
 JIT's (`jit.data_layout_string`). A module built for a different triple or data
 layout raises `ArgumentError`.
 
+`opt_level: LLVMM::CodeGenOptLevel::Aggressive` sets the code generator's
+optimization level (default `Default`).
+
+### Caching compiled objects
+
+`jit.compile(mod)` optimizes and compiles a module to object file bytes without
+submitting it, and frees the module; `jit.add_object(bytes)` links such bytes into this JIT or a JIT in a
+later process on the same host. Store them to skip compilation on the next run:
+
+```crystal
+object = jit.compile(mod)
+File.write("cache.o", object)
+# later, in a new process:
+jit.add_object(File.read("cache.o").to_slice)
+add = Proc(Int32, Int32, Int32).new(jit.address("add"), Pointer(Void).null)
+```
+
+Objects target the host CPU and its features. Their symbols resolve with
+`jit.address`; `jit.function` only knows modules added with `jit.add_module`.
+External symbols the object refers to must be defined (`jit.define`) before its
+code runs. `jit.add_object` accepts a tracker like `jit.add_module`.
+
 ### Linking external symbols
 
 JIT'd code can call into the host process or into shared libraries:

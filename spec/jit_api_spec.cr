@@ -309,6 +309,38 @@ describe LLVMM::JIT do
     end
   end
 
+  it "compiles modules to objects that a later JIT loads" do
+    source = <<-IR
+      @offset = external global i64
+
+      define i64 @shift(i64 %x) {
+      entry:
+        %offset = load i64, ptr @offset
+        %sum = add i64 %x, %offset
+        ret i64 %sum
+      }
+      IR
+    offset = Pointer(Int64).malloc(1, 40_i64)
+    object = LLVMM::JIT.new(passes: "default<O1>", opt_level: LLVMM::CodeGenOptLevel::Aggressive) do |jit|
+      mod = jit.context.parse_ir(LLVMM::MemoryBuffer.create_copy(source.to_slice, "shift"))
+      bytes = jit.compile(mod)
+      bytes
+    end
+    object.size.should be > 0
+
+    LLVMM::JIT.new do |jit|
+      jit.define("offset", offset.as(Void*))
+      tracker = jit.create_resource_tracker
+      jit.add_object(object, tracker)
+      shift = Proc(Int64, Int64).new(jit.address("shift"), Pointer(Void).null)
+      shift.call(2_i64).should eq(42)
+      expect_raises(Exception, "no function named 'shift'") { jit.function("shift", Int64, Int64) }
+      jit.remove(tracker)
+      expect_raises(Exception) { jit.address("shift") }
+      expect_raises(ArgumentError, "already removed") { jit.add_object(object, tracker) }
+    end
+  end
+
   it "unloads and redefines code with resource trackers" do
     LLVMM::JIT.new do |jit|
       first = jit.create_resource_tracker
