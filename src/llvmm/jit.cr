@@ -8,7 +8,7 @@
 # wraps is marked experimental by LLVM.
 #
 # Construction initializes the native target (`LLVMM.init_native_target`) and creates
-# a target machine for the host CPU (default optimization level, PIC relocation,
+# a target machine for the host CPU and its features (default optimization level, PIC relocation,
 # GlobalISel disabled). The optional *passes* argument runs a new-pass-manager
 # pipeline on every submitted module. The JIT owns the underlying `Orc::LLJIT`
 # instance, its thread-safe context, and every submitted module; `#dispose` releases
@@ -51,7 +51,7 @@ class LLVMM::JIT
     @disposed = false
     @target_machine = nil
     triple = LLVMM.default_target_triple
-    machine = LibLLVMM.create_target_machine(LLVMM::Target.from_triple(triple), triple, LLVMM.host_cpu_name, "",
+    machine = LibLLVMM.create_target_machine(LLVMM::Target.from_triple(triple), triple, LLVMM.host_cpu_name, LLVMM.host_cpu_features,
       LLVMM::CodeGenOptLevel::Default, LLVMM::RelocMode::PIC, LLVMM::CodeModel::Default)
     raise "Couldn't create target machine for #{triple}" if machine.null?
     LibLLVMM.set_target_machine_global_isel(machine, false)
@@ -349,7 +349,7 @@ class LLVMM::JIT
 
     machine = @target_machine ||= begin
       triple = LLVMM.default_target_triple
-      LLVMM::Target.from_triple(triple).create_target_machine(triple, LLVMM.host_cpu_name)
+      LLVMM::Target.from_triple(triple).create_target_machine(triple, LLVMM.host_cpu_name, LLVMM.host_cpu_features)
     end
     LLVMM::PassBuilderOptions.new do |options|
       LLVMM.run_passes(mod, passes, machine, options)

@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `JIT` target machines enable the host CPU's features, not just its CPU name
 - Minimum supported LLVM version is now 19; LLVM 18 is no longer tested or discovered
 - `JIT` records signatures only for defined functions, not declarations
 - `JIT#new_module` and `JIT#add_ir` no longer set the host default triple
